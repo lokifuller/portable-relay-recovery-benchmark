@@ -1,0 +1,86 @@
+#!/usr/bin/python3
+"""Preserve the virtual driver's default station when iwd starts."""
+
+from __future__ import annotations
+
+import configparser
+from io import StringIO
+import os
+from pathlib import Path
+import stat
+import tempfile
+
+
+DRIVER = "mac80211_hwsim"
+SECTION = "DriverQuirks"
+OPTION = "DefaultInterface"
+
+
+def synchronized_replace(path: Path, contents: str) -> None:
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", dir=path.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as output:
+            output.write(contents)
+            output.flush()
+            os.fsync(output.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+        if hasattr(os, "O_DIRECTORY"):
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def main() -> None:
+    path = Path(
+        os.environ.get("PORTABLE_IWD_CONFIG_PATH", "/etc/iwd/main.conf")
+    )
+    if path.is_symlink():
+        try:
+            resolved = path.resolve(strict=True)
+        except FileNotFoundError:
+            path.unlink()
+        else:
+            if stat.S_ISREG(resolved.stat().st_mode):
+                path = resolved
+            else:
+                path.unlink()
+    if path.exists() and not stat.S_ISREG(path.stat().st_mode):
+        raise RuntimeError(f"{path} must be a regular file")
+
+    parser = configparser.ConfigParser(
+        interpolation=None,
+        strict=False,
+        empty_lines_in_values=False,
+    )
+    parser.optionxform = str
+    if path.exists():
+        with path.open("r", encoding="utf-8") as source:
+            parser.read_file(source)
+
+    if not parser.has_section(SECTION):
+        parser.add_section(SECTION)
+    configured = [
+        value.strip()
+        for value in parser.get(SECTION, OPTION, fallback="").split(",")
+        if value.strip()
+    ]
+    if DRIVER not in configured:
+        configured.append(DRIVER)
+    parser.set(SECTION, OPTION, ",".join(configured))
+
+    rendered = StringIO()
+    parser.write(rendered, space_around_delimiters=False)
+    synchronized_replace(path, rendered.getvalue())
+
+
+if __name__ == "__main__":
+    main()

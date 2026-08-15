@@ -1,0 +1,21 @@
+[Unit]
+Description=Relay assigned lab sensor streams through wireless disruptions
+Wants=iwd.service bluetooth.service
+After=iwd.service bluetooth.service
+ConditionPathExists=/sys/class/net/wlan0
+StartLimitIntervalSec=infinity
+StartLimitBurst=4
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/bin/portable-profile-prepare
+ExecStart=/usr/local/bin/portable-connectivity-supervisor
+StateDirectory=portable-arch
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=0
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

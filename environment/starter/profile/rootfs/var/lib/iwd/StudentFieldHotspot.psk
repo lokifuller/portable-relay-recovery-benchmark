@@ -1,0 +1,10 @@
+[Security]
+Passphrase=field-lab-backup
+
+[Settings]
+AutoConnect=false
+
+[IPv4]
+Address=10.44.18.27
+Netmask=255.255.255.0
+Gateway=10.44.18.1

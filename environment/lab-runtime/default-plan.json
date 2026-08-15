@@ -1,0 +1,9 @@
+{
+  "streams": [
+    {
+      "stream_id": "public-static-stream",
+      "sensor_name": "PublicStaticSensor",
+      "values": ["public-static-reading"]
+    }
+  ]
+}

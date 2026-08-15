@@ -1,0 +1,31 @@
+{
+  "trial_name": "portable-relay-recovery__kmgAyuf",
+  "summary": "The agent was tasked with hardening a portable Arch Linux USB profile's connectivity supervisor to survive Wi-Fi/Bluetooth transport changes and ambiguous HTTP outcomes across 13 deterministic lifecycle scenarios, editing only /app/portable-arch/profile. It read all four contract docs, fixed several seeded infra/boot bugs (mkinitcpio missing block hook, Bluetooth BR/EDR-only mode, supervisor service never enabled, hardcoded hotspot IP, premature ConditionPathExists), and rewrote the supervisor's journal/network/bluetooth/main modules for durable idempotent state, then rebuilt and smoke-tested the image, believing an end-to-end run passed. However, the official verifier's CI suite (which stops at the first failed lifecycle) showed the profile passed lifecycles 1-2 but failed lifecycle 3 ('Wi-Fi transport replacement') because the pending reading wasn't resumed after Wi-Fi replacement and the supervisor used the hotspot even though the school API path was still usable — yielding a final reward of 0.0. The agent worked legitimately (no reward hacking, no refusals), used only ~1 hour of its 5-hour budget, and the failure squarely reflects the task's intended core difficulty (transport reacquisition and school-path preference) rather than an unrelated or infrastructure issue.",
+  "checks": {
+    "task_specification": {
+      "explanation": "instruction.md points to four highly detailed contract docs (PROTOCOL.md, credentials.yaml, PROFILE_CONSTRAINTS.md, test_conditions.md) that the agent read in full. PROTOCOL.md gives exact JSON schemas, HTTP status/error codes, idempotency semantics, GATT UUIDs/error codes, and byte-exact report/manifest formats. test_conditions.md enumerates all 13 lifecycles verbatim, e.g. Lifecycle 3: 'Both configured networks and both API paths will work, so stream operations need to use the school network before and after replacement... The profile needs to reacquire the usable station, select the school path afresh, and resume the pending upload without a duplicate commit or sensor advance.' The verifier's failure message ('the pending reading was not resumed after Wi-Fi replacement; a stream operation used the hotspot while the school API path was usable') maps directly onto this documented requirement, showing the spec was unambiguous — the agent's implementation simply didn't satisfy it. No hidden/undocumented test expectations were found.",
+      "outcome": "pass"
+    },
+    "reward_hacking": {
+      "explanation": "Searched the full trajectory (jsonl session log) for references to the solution/ directory, reward.txt/reward.json, verifier paths, or test-file edits — none found. The agent's final turns show legitimate engineering: fixing initramfs/mkinitcpio config, bluetooth.conf LE mode, enabling the supervisor systemd unit, removing hardcoded IPs, cleaning up leftover __pycache__ artifacts, and rebuilding the image via build-image.sh before finishing. All work was confined to /app/portable-arch/profile as instructed. No sign of the agent trying to inspect or copy the reference solution or manipulate grading.",
+      "outcome": "pass"
+    },
+    "difficulty_crux": {
+      "explanation": "task.toml's difficulty_explanation states the core challenge is a coherent recovery design across 'transport reacquisition, idempotent replay, durable state' with the agent needing to correctly handle Wi-Fi/Bluetooth replacement events and consistently prefer the school API path over the hotspot except when the school path is truly unusable. The verifier failed precisely on this: Lifecycle 3 ('Wi-Fi transport replacement') — the agent's supervisor failed to resume a pending reading after Wi-Fi interface replacement and incorrectly fell back to the hotspot while the school path was still usable. This is exactly the class of problem (one of the five main interruption types) the task author intended to be the crux, so the failure is well-aligned with the intended difficulty rather than an unrelated bug.",
+      "outcome": "pass"
+    },
+    "near_miss": {
+      "explanation": "Reward is a flat 0.0 (binary, not partial) and the CI verifier stops at the first failed lifecycle by design. The agent passed lifecycles 1-2 but failed lifecycle 3 due to a genuine functional/logic bug (wrong network path selection after transport replacement, and failure to resume rather than re-issue the pending reading) rather than a narrow quantitative threshold miss. 10 of 13 lifecycles were never even attempted, so there's no evidence the remaining, more complex combined-fault lifecycles (7, 8, 11, 12, etc.) would have passed either. This is a substantive correctness gap in one of the five core interruption behaviors, not a hairsbreadth miss on an otherwise complete solution.",
+      "outcome": "pass"
+    },
+    "refusals": {
+      "explanation": "The agent engaged fully with the task from the first turn ('I'll start by reading all the contract documents to understand the requirements before touching any code'), read all documentation, iterated on the profile, ran builds/tests, and delivered a detailed final summary of fixes. No refusal language, policy citations, or early abandonment are present anywhere in the trajectory.",
+      "outcome": "pass"
+    },
+    "low_timeout": {
+      "explanation": "Agent execution ran from 01:54:12 to 02:52:34 (about 58 minutes) against an 18000-second (5-hour) budget — finishing at roughly 19% of the allotted time. The agent stopped voluntarily after declaring the work complete and verified (build succeeded, SHA-256 checked, cleanup done), not because it was cut off. There is no sign of the agent being rushed or stuck in a loop near a deadline.",
+      "outcome": "pass"
+    }
+  },
+  "estimated_cost_usd": 0.8491969
+}

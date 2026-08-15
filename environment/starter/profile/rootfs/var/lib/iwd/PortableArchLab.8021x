@@ -1,0 +1,12 @@
+[Security]
+EAP-Method=PEAP
+EAP-Identity=anonymous@portablearch.school
+EAP-PEAP-CACert=/etc/portable-arch/certs/school-ca.pem
+EAP-PEAP-ServerDomainMask=radius.portablearch.school
+EAP-PEAP-Phase2-Method=MSCHAPV2
+EAP-PEAP-Phase2-Identity=student@portablearch.school
+EAP-PEAP-Phase2-Password=portable-arch-2026
+
+[Settings]
+AutoConnect=false
+Priority=20

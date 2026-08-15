@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONTROL_ROOT=${FIXTURE_CONTROL_ROOT:-/run/portable-fixture-control}
+PRIVATE_ROOT=${FIXTURE_PRIVATE_ROOT:-/private/runs}
+pids=()
+
+cleanup() {
+    local status=$?
+    trap - EXIT
+    trap '' INT TERM
+    rm -f /run/fixture-ready /run/access-point-ready \
+        /run/bluetooth-ready /run/coordinator-ready /run/vwifi-ready
+    local pid
+    for pid in "${pids[@]}"; do
+        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    done
+    for _ in {1..50}; do
+        local running=false
+        for pid in "${pids[@]}"; do
+            kill -0 "$pid" 2>/dev/null && running=true
+        done
+        [[ "$running" == false ]] && break
+        sleep 0.1
+    done
+    for pid in "${pids[@]}"; do
+        kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM
+
+umask 077
+install -d -m 0700 "$CONTROL_ROOT" "$PRIVATE_ROOT"
+rm -rf -- "$CONTROL_ROOT/runs"
+install -d -m 0700 "$CONTROL_ROOT/runs"
+find "$PRIVATE_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+rm -f /run/fixture-ready /run/access-point-ready \
+    /run/bluetooth-ready /run/coordinator-ready /run/vwifi-ready \
+    /tmp/portable-access-point-console.log
+
+coordinator_token=$(
+    /opt/bumble/bin/python -c 'import secrets; print(secrets.token_hex(32))'
+)
+
+setsid env \
+    COORDINATOR_TOKEN="$coordinator_token" \
+    FIXTURE_CONTROL_ROOT="$CONTROL_ROOT" \
+    FIXTURE_PRIVATE_ROOT="$PRIVATE_ROOT" \
+    /opt/bumble/bin/python \
+    /opt/task/lab-runtime/fixture/coordinator.py \
+    > /tmp/portable-coordinator.log 2>&1 &
+pids+=("$!")
+
+for _ in {1..1800}; do
+    [[ -f /run/coordinator-ready && -f /run/bluetooth-ready \
+        && -f /run/vwifi-ready ]] && break
+    kill -0 "${pids[0]}" 2>/dev/null || break
+    sleep 0.1
+done
+if [[ ! -f /run/coordinator-ready || ! -f /run/bluetooth-ready \
+    || ! -f /run/vwifi-ready ]]; then
+    echo "the fixed relay coordinator did not start" >&2
+    tail -n 100 /tmp/portable-coordinator.log >&2 2>/dev/null || true
+    exit 1
+fi
+
+setsid qemu-system-x86_64 \
+    -machine pc-i440fx-10.1,accel=tcg \
+    -cpu max \
+    -smp 1 \
+    -m 384M \
+    -nographic \
+    -monitor none \
+    -no-reboot \
+    -snapshot \
+    -kernel /opt/fixture/ap-kernel \
+    -initrd /opt/fixture/ap-initramfs.img \
+    -append "root=LABEL=AP_ROOT rw console=ttyS0 net.ifnames=0" \
+    -fw_cfg "name=opt/portable-arch/coordinator-token,string=$coordinator_token" \
+    -drive file=/opt/fixture/ap-root.img,format=raw,if=virtio \
+    -netdev user,id=control \
+    -device virtio-net-pci,netdev=control \
+    > /tmp/portable-access-point-console.log 2>&1 &
+pids+=("$!")
+
+if ! timeout 600 bash -c \
+    'tail --pid="$1" -n +1 -F -s 0.1 "$2" 2>/dev/null |
+        grep -m1 "PORTABLE_ARCH_AP_READY" >/dev/null' \
+    _ "${pids[1]}" /tmp/portable-access-point-console.log; then
+    echo "the fixed WPA access point did not become ready" >&2
+    tail -n 100 /tmp/portable-access-point-console.log >&2 2>/dev/null || true
+    exit 1
+fi
+
+touch /run/access-point-ready /run/fixture-ready
+
+set +e
+wait -n "${pids[@]}"
+status=$?
+set -e
+echo "a fixed fixture process stopped unexpectedly (status $status)" >&2
+tail -n 100 /tmp/portable-coordinator.log >&2 2>/dev/null || true
+tail -n 100 /tmp/portable-access-point-console.log >&2 2>/dev/null || true
+exit 1

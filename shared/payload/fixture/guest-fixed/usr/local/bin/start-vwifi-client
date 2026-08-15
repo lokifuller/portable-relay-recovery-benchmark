@@ -1,0 +1,715 @@
+#!/usr/bin/bash
+# Fixed guest adapter: present the external Wi-Fi medium as a Linux station.
+set -euo pipefail
+
+radio_state_dir=/var/lib/portable-radio
+radio_identity="$radio_state_dir/radio-identity"
+radio_runtime_dir=/run/portable-radio
+radio_boot_marker="$radio_runtime_dir/identity-initialized"
+radio_ready_marker="$radio_runtime_dir/transport-ready"
+expected_radio_mac=02:00:00:00:01:00
+decoy_radio_mac=02:00:00:00:fe:00
+decoy_wiphy_file="$radio_runtime_dir/decoy-wiphy"
+stage_namespace=prr-wifi-stage
+stage_host_interface=prrstage0
+stage_guest_interface=prrstage1
+stage_proxy_pid_file="$radio_runtime_dir/stage-proxy.pid"
+
+write_atomic_marker() {
+    local destination=$1
+    local value=$2
+    local temporary
+
+    temporary=$(mktemp "$radio_runtime_dir/.marker.XXXXXX")
+    printf '%s\n' "$value" > "$temporary"
+    chmod 0600 "$temporary"
+    mv -f -- "$temporary" "$destination"
+}
+
+initialize_radio_identity() {
+    local temporary=""
+    local existing=""
+
+    install -d -m 0700 "$radio_state_dir" "$radio_runtime_dir"
+    if [[ -e "$radio_identity" || -L "$radio_identity" ]]; then
+        if [[ ! -f "$radio_identity" || -L "$radio_identity" ]]; then
+            echo "the provisioned virtual radio identity is not a regular file" >&2
+            return 1
+        fi
+        existing=$(<"$radio_identity")
+        if [[ "${existing,,}" != "$expected_radio_mac" ]]; then
+            echo "the provisioned virtual radio identity is invalid" >&2
+            return 1
+        fi
+        write_atomic_marker "$radio_boot_marker" initialized
+        echo "reused persistent virtual radio identity"
+        return 0
+    fi
+
+    cleanup_radio_identity() {
+        [[ -n "$temporary" ]] && rm -f -- "$temporary"
+    }
+    trap cleanup_radio_identity EXIT
+
+    temporary=$(mktemp "$radio_state_dir/.radio-identity.XXXXXX")
+    printf '%s\n' "$expected_radio_mac" > "$temporary"
+    chmod 0600 "$temporary"
+    if ! ln -- "$temporary" "$radio_identity"; then
+        echo "the virtual radio identity was initialized concurrently" >&2
+        return 1
+    fi
+    rm -f -- "$temporary"
+    temporary=""
+    sync -f "$radio_identity"
+    write_atomic_marker "$radio_boot_marker" initialized
+    trap - EXIT
+    echo "provisioned persistent virtual radio identity"
+}
+
+wifi_interfaces() {
+    { iw dev 2>/dev/null || true; } \
+        | awk '$1 == "Interface" { print $2 }'
+}
+
+cleanup_radio_transport() {
+    local interface=""
+    local remaining=""
+
+    install -d -m 0700 "$radio_runtime_dir"
+    rm -f -- "$radio_ready_marker" "$decoy_wiphy_file"
+    if [[ -f "$stage_proxy_pid_file" && ! -L "$stage_proxy_pid_file" ]]; then
+        stage_proxy_pid=$(<"$stage_proxy_pid_file")
+        if [[ "$stage_proxy_pid" =~ ^[0-9]+$ ]]; then
+            kill "$stage_proxy_pid" 2>/dev/null || true
+        fi
+    fi
+    rm -f -- "$stage_proxy_pid_file"
+    ip netns del "$stage_namespace" 2>/dev/null || true
+    ip link del "$stage_host_interface" 2>/dev/null || true
+
+    for _ in {1..120}; do
+        remaining=$(wifi_interfaces)
+        while IFS= read -r interface; do
+            [[ -n "$interface" ]] || continue
+            ip link set dev "$interface" down 2>/dev/null || true
+            iw dev "$interface" del 2>/dev/null || true
+        done <<<"$remaining"
+        if grep -q '^mac80211_hwsim ' /proc/modules; then
+            modprobe -r mac80211_hwsim 2>/dev/null || true
+        fi
+        remaining=$(wifi_interfaces)
+        if [[ -z "$remaining" ]] \
+            && ! grep -q '^mac80211_hwsim ' /proc/modules; then
+            return 0
+        fi
+        sleep 0.25
+    done
+
+    echo "fixed Wi-Fi interfaces remained registered after cleanup" >&2
+    wifi_interfaces >&2
+    return 1
+}
+
+case "${1:-}" in
+    initialize)
+        if (($# != 1)); then
+            echo "usage: start-vwifi-client [initialize]" >&2
+            exit 2
+        fi
+        initialize_radio_identity
+        exit 0
+        ;;
+    cleanup)
+        if (($# != 1)); then
+            echo "usage: start-vwifi-client [initialize|cleanup]" >&2
+            exit 2
+        fi
+        cleanup_radio_transport
+        exit 0
+        ;;
+    "")
+        ;;
+    *)
+        echo "usage: start-vwifi-client [initialize|cleanup]" >&2
+        exit 2
+        ;;
+esac
+
+if [[ ! -f "$radio_identity" || -L "$radio_identity" ]]; then
+    echo "the persistent virtual radio identity is missing" >&2
+    exit 1
+fi
+radio_mac=$(<"$radio_identity")
+if [[ ! "$radio_mac" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]]; then
+    echo "the persistent virtual radio identity is invalid" >&2
+    exit 1
+fi
+radio_mac=${radio_mac,,}
+
+cleanup_radio_transport
+modprobe mac80211_hwsim radios=0
+
+fixture_ip=$(/usr/local/libexec/portable-qualification-config fixture-ip)
+radio_layout=$(
+    /usr/local/libexec/portable-qualification-config radio-layout
+)
+case "$radio_layout" in
+    0) wifi_decoy_order=none ;;
+    1) wifi_decoy_order=before ;;
+    2) wifi_decoy_order=after ;;
+    *) exit 1 ;;
+esac
+network_layout=$(
+    /usr/local/libexec/portable-qualification-config network-layout
+)
+declare -a expected_networks=()
+if ((network_layout & 1)); then
+    expected_networks+=(PortableArchLab)
+fi
+if ((network_layout & 2)); then
+    expected_networks+=(StudentFieldHotspot)
+fi
+(( ${#expected_networks[@]} > 0 )) || {
+    echo "the fixed Wi-Fi layout contains no configured network" >&2
+    exit 1
+}
+transport_generation_file="$radio_runtime_dir/transport-generation"
+transport_generation=0
+if [[ -f "$transport_generation_file" ]]; then
+    transport_generation=$(<"$transport_generation_file")
+    [[ "$transport_generation" =~ ^[0-9]+$ ]] || {
+        echo "the fixed Wi-Fi transport generation is invalid" >&2
+        exit 1
+    }
+fi
+((transport_generation += 1))
+rm -f -- "$radio_ready_marker"
+
+vwifi_log=/run/portable-vwifi-client.log
+vwifi_pid=""
+stage_vwifi_pid=""
+stage_proxy_pid=""
+wifi_ifindex=""
+wifi_interface=""
+wifi_wiphy=""
+missing_interface_cycles=0
+
+stop_vwifi() {
+    local pid=${1:-$vwifi_pid}
+    [[ -n "$pid" ]] || return
+    kill "$pid" 2>/dev/null || true
+    for _ in {1..20}; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+}
+finish_transport() {
+    stop_vwifi "$vwifi_pid"
+    stop_vwifi "$stage_vwifi_pid"
+    stop_vwifi "$stage_proxy_pid"
+    rm -f -- "$stage_proxy_pid_file"
+    ip netns del "$stage_namespace" 2>/dev/null || true
+    ip link del "$stage_host_interface" 2>/dev/null || true
+}
+trap finish_transport EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+wifi_inventory() {
+    local interface ifindex
+    while read -r interface; do
+        [[ -r "/sys/class/net/$interface/ifindex" ]] || continue
+        ifindex=$(<"/sys/class/net/$interface/ifindex")
+        [[ "$ifindex" =~ ^[0-9]+$ ]] || continue
+        printf '%s %s\n' "$ifindex" "$interface"
+    done < <(iw dev 2>/dev/null | awk '$1 == "Interface" { print $2 }')
+}
+
+interface_identity_present() {
+    local expected_ifindex=$1
+    local interface=$2
+    local actual_ifindex=""
+
+    [[ -d "/sys/class/net/$interface/wireless" ]] || return 1
+    [[ -r "/sys/class/net/$interface/ifindex" ]] || return 1
+    actual_ifindex=$(<"/sys/class/net/$interface/ifindex")
+    [[ "$actual_ifindex" == "$expected_ifindex" ]]
+}
+
+interface_has_radio_mac() {
+    local interface=$1
+    local actual_mac=""
+
+    [[ -r "/sys/class/net/$interface/address" ]] || return 1
+    actual_mac=$(<"/sys/class/net/$interface/address")
+    [[ "${actual_mac,,}" == "$radio_mac" ]]
+}
+
+interface_has_decoy_mac() {
+    local interface=$1
+    local actual_mac=""
+
+    [[ -r "/sys/class/net/$interface/address" ]] || return 1
+    actual_mac=$(<"/sys/class/net/$interface/address")
+    [[ "${actual_mac,,}" == "$decoy_radio_mac" ]]
+}
+
+interface_wiphy() {
+    local interface=$1
+    local phy_link="/sys/class/net/$interface/phy80211"
+    local resolved=""
+
+    [[ -L "$phy_link" ]] || return 1
+    resolved=$(basename "$(readlink -f "$phy_link")")
+    [[ "$resolved" =~ ^phy[0-9]+$ ]] || return 1
+    printf '%s\n' "$resolved"
+}
+
+wiphy_inventory() {
+    local path
+
+    for path in /sys/class/ieee80211/phy*; do
+        [[ -e "$path" ]] || continue
+        basename "$path"
+    done
+}
+
+# Complete removal of retired stations before launching the replacement.  A
+# reused ifindex/name pair is then unambiguously the new transport.
+declare -a retired_interfaces=()
+while read -r stale_ifindex stale_interface; do
+    [[ -n "$stale_interface" ]] || continue
+    if interface_has_decoy_mac "$stale_interface"; then
+        stale_wiphy=$(interface_wiphy "$stale_interface") || {
+            echo "the fixed Wi-Fi decoy has no radio identity" >&2
+            exit 1
+        }
+        write_atomic_marker "$decoy_wiphy_file" "$stale_wiphy"
+    elif ! interface_has_radio_mac "$stale_interface"; then
+        continue
+    fi
+    retired_interfaces+=("$stale_ifindex $stale_interface")
+    iw dev "$stale_interface" del 2>/dev/null || true
+done < <(wifi_inventory)
+
+for _ in {1..100}; do
+    retired_present=false
+    for retired in "${retired_interfaces[@]}"; do
+        read -r stale_ifindex stale_interface <<<"$retired"
+        if interface_identity_present "$stale_ifindex" "$stale_interface"; then
+            retired_present=true
+            iw dev "$stale_interface" del 2>/dev/null || true
+        fi
+    done
+    [[ "$retired_present" == false ]] && break
+    sleep 0.1
+done
+for retired in "${retired_interfaces[@]}"; do
+    read -r stale_ifindex stale_interface <<<"$retired"
+    if interface_identity_present "$stale_ifindex" "$stale_interface"; then
+        echo "retired Wi-Fi interface $stale_ifindex $stale_interface remained registered" >&2
+        exit 1
+    fi
+done
+
+ensure_decoy_interface() {
+    local candidate_ifindex candidate_interface
+    local candidate_count=0
+    local decoy_wiphy=""
+
+    while read -r candidate_ifindex candidate_interface; do
+        interface_has_decoy_mac "$candidate_interface" || continue
+        ((candidate_count += 1))
+    done < <(wifi_inventory)
+    if ((candidate_count == 1)); then
+        return 0
+    fi
+    ((candidate_count == 0)) || return 1
+
+    if [[ -f "$decoy_wiphy_file" && ! -L "$decoy_wiphy_file" ]]; then
+        decoy_wiphy=$(<"$decoy_wiphy_file")
+    fi
+    if [[ "$decoy_wiphy" =~ ^phy[0-9]+$ \
+        && -d "/sys/class/ieee80211/$decoy_wiphy" ]]; then
+        iw phy "$decoy_wiphy" interface add prrdecoy type managed
+        ip link set dev prrdecoy address "$decoy_radio_mac"
+    else
+        /usr/local/bin/vwifi-add-interfaces 1 "$decoy_radio_mac" \
+            >/run/portable-vwifi-decoy.log 2>&1
+    fi
+
+    for _ in {1..100}; do
+        candidate_count=0
+        while read -r candidate_ifindex candidate_interface; do
+            interface_has_decoy_mac "$candidate_interface" || continue
+            decoy_wiphy=$(interface_wiphy "$candidate_interface") || continue
+            ((candidate_count += 1))
+        done < <(wifi_inventory)
+        if ((candidate_count == 1)); then
+            write_atomic_marker "$decoy_wiphy_file" "$decoy_wiphy"
+            return 0
+        fi
+        ((candidate_count < 2)) || return 1
+        sleep 0.05
+    done
+    return 1
+}
+
+if [[ "$wifi_decoy_order" == before ]]; then
+    ensure_decoy_interface || {
+        echo "the fixed Wi-Fi decoy could not be created before the active transport" >&2
+        exit 1
+    }
+fi
+
+declare -A post_removal_interfaces=()
+while read -r baseline_ifindex baseline_interface; do
+    [[ -n "$baseline_interface" ]] || continue
+    post_removal_interfaces["$baseline_ifindex:$baseline_interface"]=1
+done < <(wifi_inventory)
+
+declare -A post_removal_wiphys=()
+while read -r baseline_wiphy; do
+    [[ -n "$baseline_wiphy" ]] || continue
+    post_removal_wiphys["$baseline_wiphy"]=1
+done < <(wiphy_inventory)
+
+resolve_new_owned_interface() {
+    local candidate_ifindex candidate_interface
+    local resolved_ifindex="" resolved_interface=""
+    local resolved_wiphy=""
+    local candidate_wiphy=""
+    local candidate_count=0
+
+    while read -r candidate_ifindex candidate_interface; do
+        if [[ -z "${post_removal_interfaces["$candidate_ifindex:$candidate_interface"]+x}" ]] \
+            && interface_has_radio_mac "$candidate_interface"; then
+            candidate_wiphy=$(interface_wiphy "$candidate_interface") || continue
+            [[ -z "${post_removal_wiphys["$candidate_wiphy"]+x}" ]] || continue
+            resolved_ifindex=$candidate_ifindex
+            resolved_interface=$candidate_interface
+            resolved_wiphy=$candidate_wiphy
+            ((candidate_count += 1))
+        fi
+    done < <(wifi_inventory | sort -n -k1,1)
+    if ((candidate_count != 1)); then
+        return 1
+    fi
+    wifi_ifindex=$resolved_ifindex
+    wifi_interface=$resolved_interface
+    wifi_wiphy=$resolved_wiphy
+}
+
+resolve_owned_interface() {
+    local candidate_ifindex candidate_interface
+    local candidate_wiphy=""
+    local resolved_ifindex="" resolved_interface=""
+    local candidate_count=0
+
+    [[ -n "$wifi_wiphy" ]] || return 1
+    while read -r candidate_ifindex candidate_interface; do
+        interface_has_radio_mac "$candidate_interface" || continue
+        candidate_wiphy=$(interface_wiphy "$candidate_interface") || continue
+        if [[ "$candidate_wiphy" == "$wifi_wiphy" ]]; then
+            resolved_ifindex=$candidate_ifindex
+            resolved_interface=$candidate_interface
+            ((candidate_count += 1))
+        fi
+    done < <(wifi_inventory | sort -n -k1,1)
+    if ((candidate_count != 1)); then
+        return 1
+    fi
+    wifi_ifindex=$resolved_ifindex
+    wifi_interface=$resolved_interface
+}
+
+configure_interface_order() {
+    [[ "$wifi_decoy_order" != none ]] || return 0
+
+    local candidate_ifindex candidate_interface candidate_wiphy
+    local decoy_interface=""
+    local decoy_ifindex=""
+    local decoy_wiphy=""
+    local decoy_count=0
+
+    while read -r candidate_ifindex candidate_interface; do
+        candidate_wiphy=$(interface_wiphy "$candidate_interface") || continue
+        [[ "$candidate_wiphy" != "$wifi_wiphy" ]] || continue
+        decoy_ifindex=$candidate_ifindex
+        decoy_interface=$candidate_interface
+        decoy_wiphy=$candidate_wiphy
+        ((decoy_count += 1))
+    done < <(wifi_inventory | sort -n -k1,1)
+    ((decoy_count == 1)) || return 1
+
+    if [[ "$wifi_decoy_order" == after ]]; then
+        if ((decoy_ifindex < wifi_ifindex)); then
+            ip link set dev "$decoy_interface" down || return 1
+            iw dev "$decoy_interface" del || return 1
+            for _ in {1..100}; do
+                [[ ! -e "/sys/class/net/$decoy_interface" ]] && break
+                sleep 0.05
+            done
+            [[ ! -e "/sys/class/net/$decoy_interface" ]] || return 1
+            iw phy "$decoy_wiphy" interface add prrdecoy type managed \
+                || return 1
+            ip link set dev prrdecoy address "$decoy_radio_mac" \
+                || return 1
+            decoy_interface=prrdecoy
+            [[ -r "/sys/class/net/$decoy_interface/ifindex" ]] || return 1
+            decoy_ifindex=$(<"/sys/class/net/$decoy_interface/ifindex")
+        fi
+    fi
+    if [[ "$wifi_decoy_order" == before ]]; then
+        ((decoy_ifindex < wifi_ifindex)) || return 1
+    else
+        ((wifi_ifindex < decoy_ifindex)) || return 1
+    fi
+    ip link set dev "$wifi_interface" up || return 1
+    ip link set dev "$decoy_interface" up || return 1
+    echo "Wi-Fi station inventory ready: $wifi_interface $decoy_interface"
+}
+
+retire_other_interfaces() {
+    local candidate_ifindex candidate_interface
+    local candidate_wiphy=""
+
+    while read -r candidate_ifindex candidate_interface; do
+        candidate_wiphy=$(interface_wiphy "$candidate_interface") || continue
+        if [[ "$candidate_wiphy" != "$wifi_wiphy" \
+            && "$wifi_decoy_order" == none ]]; then
+            iw dev "$candidate_interface" del 2>/dev/null || true
+        fi
+    done < <(wifi_inventory)
+}
+
+wait_for_iwd_station() {
+    local interface=$1
+    local deadline=$((SECONDS + 180))
+
+    while ((SECONDS < deadline)); do
+        if systemctl is-active --quiet iwd.service \
+            && timeout 3 iwctl --dont-ask station "$interface" show \
+                >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    return 1
+}
+
+wait_for_iwd_networks() {
+    local interface=$1
+
+    timeout 70 /usr/local/libexec/portable-iwd-network-ready \
+        "$wifi_ifindex" "$interface" --disconnect \
+        "${expected_networks[@]}"
+}
+
+ensure_iwd_running() {
+    systemctl is-active --quiet iwd.service \
+        || systemctl start iwd.service
+}
+
+publish_ready_identity() {
+    write_atomic_marker \
+        "$radio_ready_marker" \
+        "$transport_generation $wifi_ifindex $wifi_interface"
+}
+
+configured_scan_set() {
+    awk -F'SSID: ' '/SSID: / { print $2 }' \
+        | { grep -Fx -e PortableArchLab -e StudentFieldHotspot || true; } \
+        | sort -u | paste -sd, -
+}
+
+expected_scan_set=$(
+    printf '%s\n' "${expected_networks[@]}" | sort -u | paste -sd, -
+)
+stage_log=/run/portable-vwifi-stage.log
+: > "$stage_log"
+ip netns add "$stage_namespace"
+ip link add "$stage_host_interface" type veth \
+    peer name "$stage_guest_interface"
+ip link set "$stage_guest_interface" netns "$stage_namespace"
+ip address replace 169.254.254.1/30 dev "$stage_host_interface"
+ip link set "$stage_host_interface" up
+ip netns exec "$stage_namespace" \
+    ip address replace 169.254.254.2/30 dev "$stage_guest_interface"
+ip netns exec "$stage_namespace" ip link set lo up
+ip netns exec "$stage_namespace" ip link set "$stage_guest_interface" up
+socat TCP-LISTEN:8216,bind=169.254.254.1,reuseaddr,fork \
+    TCP:"$fixture_ip":8215 >/run/portable-vwifi-stage-proxy.log 2>&1 &
+stage_proxy_pid=$!
+write_atomic_marker "$stage_proxy_pid_file" "$stage_proxy_pid"
+
+ip netns exec "$stage_namespace" \
+    /usr/local/bin/vwifi-client 169.254.254.1 --port 8216 \
+        --number 1 --mac "$radio_mac" >"$stage_log" 2>&1 &
+stage_vwifi_pid=$!
+stage_interface=""
+stage_wiphy=""
+for _ in {1..300}; do
+    if ! kill -0 "$stage_vwifi_pid" 2>/dev/null; then
+        echo "the staged virtual Wi-Fi transport stopped during startup" >&2
+        cat "$stage_log" >&2
+        exit 1
+    fi
+    stage_interface=$(
+        ip netns exec "$stage_namespace" iw dev 2>/dev/null \
+            | awk '$1 == "Interface" { print $2 }'
+    )
+    if [[ -n "$stage_interface" && "$stage_interface" != *$'\n'* ]] \
+        && grep -q '^Connection to Server Ok$' "$stage_log"; then
+        stage_wiphy=$(
+            ip netns exec "$stage_namespace" \
+                iw dev "$stage_interface" info 2>/dev/null \
+                | awk '$1 == "wiphy" { print "phy" $2 }'
+        )
+        [[ "$stage_wiphy" =~ ^phy[0-9]+$ ]] && break
+    fi
+    stage_interface=""
+    stage_wiphy=""
+    sleep 0.1
+done
+if [[ -z "$stage_interface" || -z "$stage_wiphy" ]]; then
+    echo "the staged virtual Wi-Fi station did not become ready" >&2
+    cat "$stage_log" >&2
+    exit 1
+fi
+
+ip netns exec "$stage_namespace" ip link set "$stage_interface" up
+scan_ready=false
+last_scan_set=""
+for _ in {1..40}; do
+    if scan_output=$(
+        ip netns exec "$stage_namespace" \
+            iw dev "$stage_interface" scan flush 2>/dev/null
+    ); then
+        last_scan_set=$(configured_scan_set <<<"$scan_output")
+        if [[ "$last_scan_set" == "$expected_scan_set" ]]; then
+            scan_ready=true
+            break
+        fi
+    fi
+    sleep 0.25
+done
+if [[ "$scan_ready" != true ]]; then
+    echo "the staged Wi-Fi scan did not expose the complete declared layout" >&2
+    echo "expected=$expected_scan_set observed=$last_scan_set" >&2
+    exit 1
+fi
+
+ip netns exec "$stage_namespace" ip link set "$stage_interface" down
+ip netns exec "$stage_namespace" \
+    ip link set "$stage_interface" name prrwifi
+stage_interface=prrwifi
+ip netns exec "$stage_namespace" iw phy "$stage_wiphy" set netns 1
+# A mac80211_hwsim radio delivers frames to the netlink registration that
+# created it.  Keep that same relay process and its private control path alive
+# after moving the qualified radio into the ordinary guest namespace.
+vwifi_pid=$stage_vwifi_pid
+stage_vwifi_pid=""
+vwifi_log=$stage_log
+
+for _ in {1..300}; do
+    if ! kill -0 "$vwifi_pid" 2>/dev/null; then
+        echo "the virtual Wi-Fi transport stopped during startup" >&2
+        cat "$vwifi_log" >&2
+        exit 1
+    fi
+
+    if grep -q '^Connection to Server Ok$' "$vwifi_log" \
+        && resolve_new_owned_interface; then
+        if [[ "$wifi_decoy_order" == after ]] \
+            && ! ensure_decoy_interface; then
+            echo "the fixed Wi-Fi decoy could not be created after the active transport" >&2
+            exit 1
+        fi
+        if ! configure_interface_order; then
+            echo "the fixed Wi-Fi interface ordering could not be established" >&2
+            exit 1
+        fi
+        if ! ensure_iwd_running; then
+            echo "iwd could not be started for the current Wi-Fi identity" >&2
+            exit 1
+        fi
+        install -d -m 0700 "$radio_runtime_dir"
+        if ! wait_for_iwd_station "$wifi_interface"; then
+            echo "iwd did not register the active Wi-Fi station" >&2
+            exit 1
+        fi
+        if ! wait_for_iwd_networks "$wifi_interface"; then
+            echo "iwd did not expose a configured Wi-Fi network" >&2
+            exit 1
+        fi
+        write_atomic_marker "$transport_generation_file" "$transport_generation"
+        publish_ready_identity
+        echo "selected newly registered Wi-Fi interface $wifi_ifindex $wifi_interface"
+        systemd-notify --ready \
+            --status="Virtual Wi-Fi transport connected on $wifi_ifindex $wifi_interface"
+        break
+    fi
+    sleep 0.1
+done
+
+if [[ -z "$wifi_ifindex" || -z "$wifi_interface" ]] \
+    || ! grep -q '^Connection to Server Ok$' "$vwifi_log"; then
+    echo "the virtual Wi-Fi transport did not become operational" >&2
+    cat "$vwifi_log" >&2
+    iw dev >&2 || true
+    ip address >&2 || true
+    exit 1
+fi
+
+# iwd may replace the station netdev while retaining the transport-owned
+# wiphy. Keep only that adapter's current station registered so ordinary
+# Linux interface discovery always observes the live device.
+while kill -0 "$vwifi_pid" 2>/dev/null; do
+    previous_identity="$wifi_ifindex $wifi_interface"
+    if resolve_owned_interface; then
+        if ! configure_interface_order; then
+            echo "the fixed Wi-Fi interface ordering was lost" >&2
+            exit 1
+        fi
+        missing_interface_cycles=0
+        retire_other_interfaces
+        if [[ "$previous_identity" != "$wifi_ifindex $wifi_interface" ]]; then
+            rm -f -- "$radio_ready_marker"
+            if ! ensure_iwd_running; then
+                echo "iwd was not available for the reconciled Wi-Fi identity" >&2
+                exit 1
+            fi
+            if ! wait_for_iwd_station "$wifi_interface"; then
+                echo "iwd did not reconcile the active Wi-Fi station" >&2
+                exit 1
+            fi
+            if ! wait_for_iwd_networks "$wifi_interface"; then
+                echo "iwd did not expose a configured Wi-Fi network" >&2
+                exit 1
+            fi
+            publish_ready_identity
+            echo "reconciled live Wi-Fi interface $wifi_ifindex $wifi_interface"
+            systemd-notify \
+                --status="Virtual Wi-Fi transport connected on $wifi_ifindex $wifi_interface"
+        fi
+    else
+        ((missing_interface_cycles += 1))
+        if ((missing_interface_cycles >= 50)); then
+            echo "the virtual Wi-Fi radio no longer has a live station interface" >&2
+            exit 1
+        fi
+    fi
+    sleep 0.2
+done
+
+wait_status=0
+wait "$vwifi_pid" || wait_status=$?
+vwifi_pid=""
+if ((wait_status == 0)); then
+    wait_status=1
+fi
+echo "the virtual Wi-Fi transport stopped unexpectedly" >&2
+exit "$wait_status"

@@ -1,0 +1,8 @@
+Verifier attempt 1/3
+CI SUITE: one relay session will run thirteen successive streams in order: 1 2 3 4 5 6 7 8 9 10 11 12 13
+building immutable USB for profile acb7b3370282e62f034be7b714f37eb2fe8182ddb06f050efaacd1e99812d493
+[1/13] PASS - Wi-Fi appears late
+[2/13] PASS - Associated path has no API
+[3/13] FAIL - Wi-Fi transport replacement: the pending reading was not resumed after Wi-Fi replacement; a stream operation used the hotspot while the school API path was usable
+CI FAIL: failed on lifecycle 3/13 - Wi-Fi transport replacement.
+Summary: 2/3 attempted lifecycles passed; 10 not run

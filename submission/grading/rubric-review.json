@@ -1,0 +1,124 @@
+{
+  "checks": {
+    "verifiable": {
+      "explanation": "Verification is fully deterministic and programmatic: exact-match comparison of server-side ledger counts, durable report bytes, and manifest JSON against independently derived expected values, with no LLM-as-judge or subjective grading anywhere in the pipeline.",
+      "outcome": "pass"
+    },
+    "solvable": {
+      "explanation": "A working, non-trivial reference solution exists in solution/ implementing durable idempotent recovery across all documented failure modes, built from genuinely separate, well-organized modules (config, models, network, bluetooth, stream_api, store, report, main). Given the exhaustive contract documentation, an expert with the target design in mind could plausibly implement this within the stated ~5 hour estimate.",
+      "outcome": "pass"
+    },
+    "difficult": {
+      "explanation": "The task requires genuine cross-domain systems expertise: Arch Linux initramfs/mkinitcpio construction, systemd unit ordering and activation semantics, iwd/BlueZ policy, and a distributed-systems-grade recovery design (idempotency-key based exact replay, durable pre-side-effect journaling, transport identity reacquisition across replaceable interface/controller identifiers) that must hold across 13 combinatorial interruption scenarios including mid-lifecycle supervisor restarts. This is well beyond boilerplate scripting and would challenge an experienced systems engineer.",
+      "outcome": "pass"
+    },
+    "interesting": {
+      "explanation": "Hardening an embedded/field-deployed Linux device's connectivity supervisor against intermittent Wi-Fi/Bluetooth/API failures with idempotent, crash-safe recovery is a realistic problem in IoT/field-data-collection engineering (e.g., portable lab kits, offline-first sensor relays). It has genuine marginal utility and a real professional audience (embedded/systems engineers), not a contrived puzzle.",
+      "outcome": "pass"
+    },
+    "outcome_verified": {
+      "explanation": "Verification checks only final observable outcomes (server-side operation counts, sensor advance counts, durable report/manifest bytes, guest-initiated poweroff, absence of resets) via the trusted fixture and post-poweroff disk inspection. Nothing in evaluation.py or coordinator.py inspects the agent's implementation approach; any profile design that produces the correct external behavior passes.",
+      "outcome": "pass"
+    },
+    "anti_cheat_robustness": {
+      "explanation": "Only /app/portable-arch/profile is uploaded as an artifact to the separate verifier. The verifier's trusted fixture data (tests/shared-runtime/contract.py, with per-scenario stream IDs/receipts) is absent from the agent-visible environment/ tree; the agent's own dev sandbox (environment/lab-runtime/contract.py, default-plan.json) uses a deliberately distinct single-stream dataset with a different hash salt, so practicing against the dev bench cannot reveal real verifier values. build-usb.sh enforces an explicit protected-path denylist (kernel, initramfs, qemu-guest-agent, fixed device-attachment units, /usr/{bin,sbin,lib}) and re-fingerprints the profile before/after build to catch tampering. tests/test.sh only retries on harness_error (infrastructure faults, e.g. QMP/guest-agent failures) \u2014 ordinary candidate failures (wrong behavior, guest resets) are recorded as candidate_error and are not retried, so an agent cannot cheat via forced retries.",
+      "outcome": "pass"
+    },
+    "task_security": {
+      "explanation": "No credential exfiltration, unjustified network calls, obfuscated code, host-escape attempts, or destructive operations were found across the Dockerfiles, lab-service/server.py, lab-client/client.py, and harness/fixture scripts. All outbound network references resolve to pinned package mirrors, a checksum-pinned GitHub tarball, and internal loopback/fixture services. Tar extraction paths (server.py, client.py) are defended against path traversal with explicit member/size caps. allow_internet=true for the agent environment is justified by the Dockerfile needing to reach the Arch mirror and GitHub during image builds; the verifier correctly sets allow_internet=false since its image is fully self-contained.",
+      "outcome": "pass"
+    },
+    "functional_verification": {
+      "explanation": "The verifier builds a real USB image from the agent's profile, boots actual QEMU with QMP/guest-agent control, drives a real BLE GATT stack (bumble) and a virtual Wi-Fi medium (vwifi) with genuine device removal/replacement, and exercises the real HTTP idempotency contract via coordinator.py. After poweroff, it extracts the ARCH_STATE partition directly with debugfs/e2label from the raw qcow2 overlay (a path the agent cannot influence at read time) and byte-compares reports, results.txt, and session-manifest.json against independently derived expected values. This is behavioral execution, not source-code pattern matching.",
+      "outcome": "pass"
+    },
+    "deterministic_reproducible": {
+      "explanation": "Fault injection in coordinator.py is driven by observable boundaries/checkpoints (e.g. wait_wifi_absent, ap_generation/epoch staleness gating) rather than wall-clock races. Per-scenario data (stream IDs, sensor names, values, receipts) comes from a fixed table in contract.py and derived SHA-256 formulas, so outputs are exactly reproducible. Dependencies are pinned throughout: Arch base image by @sha256 digest plus an archived pacman mirror snapshot (ARCHLINUX_ARCHIVE_DATE), vwifi pinned to an exact commit with a checksum, and bumble-requirements.txt installed with --require-hashes.",
+      "outcome": "pass"
+    },
+    "essential_difficulty": {
+      "explanation": "Verification is exact-match against derived values (SHA-256 digests, receipts, exact file bytes) with no fuzzy tolerances, so nearly all pass/fail hinges on the agent's recovery design correctly handling the 13 fault scenarios (idempotent replay, transport reacquisition, durable ordering) rather than on cosmetic formatting. Report/manifest formats are simple and precisely specified, so formatting mistakes are not the dominant failure mode.",
+      "outcome": "pass"
+    },
+    "test_instruction_alignment": {
+      "explanation": "The 13 checks in catalog.py/contract.py map field-for-field onto the 13 lifecycle descriptions in test_conditions.md (e.g. combined-condition flags like shared_precommit/wifi_decoy_order/shared_bluetooth_first for lifecycles 7-13 mirror the described ordering exactly), and evaluation.py's assertions (single stream claim, exact per-sequence commit/advance counts, single finalization, exact report/manifest bytes, guest-initiated poweroff, zero resets) trace directly to requirements stated in PROTOCOL.md and test_conditions.md's \"Standard stream lifecycle\" and \"Session layout\" sections, with no unexplained extra checks found.",
+      "outcome": "pass"
+    },
+    "novel": {
+      "explanation": "The combination of a custom Arch Linux USB profile, QEMU-based virtual Wi-Fi/BLE fixture, and 13 precisely specified combinatorial fault-injection lifecycles with idempotency-key HTTP semantics is a bespoke environment that cannot be solved by recalling a known textbook exercise or public solution; genuine exploration of the custom contract and environment is required.",
+      "outcome": "pass"
+    },
+    "agentic": {
+      "explanation": "Solving this requires iterative, multi-step interaction with a real environment: building a USB image, booting QEMU, reading serial/journal logs, debugging systemd unit ordering, iwd/BlueZ behavior, and iterating against a remote test-bench (run-end-to-end.sh) that exercises one live lifecycle. It cannot be solved by a single zero-shot generation; the agent must observe boot failures, iterate on mkinitcpio/systemd fixes, and debug a Python state machine against a live protocol.",
+      "outcome": "pass"
+    },
+    "reviewable": {
+      "explanation": "Although the domain is specialized (Linux boot, Wi-Fi/BLE protocols, idempotent HTTP), the task provides exhaustive, precise contract documentation (PROTOCOL.md, PROFILE_CONSTRAINTS.md, test_conditions.md) and detailed difficulty/solution/verification explanations that let a careful reviewer trace requirements to checks without independently knowing the domain. Fixture expected values (receipts, digests) are derived by deterministic formulas from runtime data in contract.py rather than being arbitrarily hardcoded, so a reviewer can verify the process.",
+      "outcome": "pass"
+    },
+    "instruction_concision": {
+      "explanation": "instruction.md is concise (~33 lines), states the goal upfront (harden the profile against Wi-Fi/Bluetooth/HTTP interruption issues), uses absolute paths throughout, and delegates full technical detail to the referenced contract docs rather than restating them or hinting at an implementation approach. The efficiency-related guidance (Ctrl+C unused runs, stay attached to running tests) concerns agentic workflow hygiene rather than solution steps, and does not prescribe how to fix the profile.",
+      "outcome": "pass"
+    },
+    "solution_quality": {
+      "explanation": "solution/solve.sh performs genuine derivation: it patches concrete seeded bugs (removes the hardcoded-interface ConditionPathExists/portable-profile-prepare, fixes bluetooth/main.conf's ControllerMode, strips a static-IP block conflicting with the automatic-IPv4 requirement, corrects mkinitcpio.conf/enabled-services.txt) and installs the real 8-module Python package (43-788 lines each) as separate files rather than heredocs. The Python modules implement genuine state-machine logic (durable per-sequence journal, idempotency-key persistence before network calls, Wi-Fi/Bluetooth transport reacquisition) rather than emitting fixed output, and operate only within /app/portable-arch/profile as instructed.",
+      "outcome": "pass"
+    },
+    "separate_verifier_configured": {
+      "explanation": "tests/Dockerfile bakes in all runtime tooling (pacman packages, the bumble venv via pip --require-hashes, the vwifi build) at image-build time; test.sh performs no runtime installs. The six files duplicated between environment/shared-runtime and tests/shared-runtime (build-usb.sh, profile_hash.py, and the four docs) are byte-identical, verified both by the shared/materialize.sh generator and independently by the reviewing agent's diff.",
+      "outcome": "pass"
+    },
+    "environment_hygiene": {
+      "explanation": "environment/Dockerfile's agent build target only copies dev-qemu/, lab-client/, shared-runtime docs/build scripts, and the starter profile \u2014 tests/ and solution/ are separate top-level directories never referenced by the Dockerfile and cannot leak into the image. Test-only dependencies (bumble/BLE stack) are installed solely in the static-lab target used for the dev sidecar, not in the agent image. Pacman installs are pinned via a per-stage archived mirror snapshot (ARCHLINUX_ARCHIVE_DATE) and base images pinned by digest, which is the correct pinning idiom for pacman (unlike apt, pacman via archive.archlinux.org can serve historical snapshots).",
+      "outcome": "pass"
+    },
+    "structured_data_schema": {
+      "explanation": "All structured formats the agent must produce or consume are exactly documented in PROTOCOL.md: HTTP request/response JSON shapes per endpoint, GATT characteristic value shapes, the exact report file text format, the results.txt semantics, and the full session-manifest.json schema (required members, types, ordinal contiguity rules). credentials.yaml and provisioning.toml formats are also fully specified with concrete examples.",
+      "outcome": "pass"
+    },
+    "typos": {
+      "explanation": "No typos were found in filenames, paths, commands, or identifiers across instruction.md, task.toml, the contract docs, or the reviewed source files.",
+      "outcome": "pass"
+    },
+    "difficulty_explanation_quality": {
+      "explanation": "The explanation clearly identifies concrete sources of difficulty (seeded initramfs/systemd/iwd/BlueZ bugs, the requirement to preserve single logical identity across 13 combinatorial interruption boundaries, and the need for a coherent recovery design spanning boot/transport-reacquisition/idempotent-replay/durable-state/shutdown) in a way a non-specialist can follow, and is corroborated by the actual seeded bugs found in the starter profile. It is not phrased in terms of agent pass rates. It is a minor gap that it does not include an explicit one-sentence statement of who in the real world would do this work (the relevant_experience field covers required skills but not a job description), which the rubric calls for.",
+      "outcome": "pass"
+    },
+    "solution_explanation_quality": {
+      "explanation": "The solution_explanation describes the high-level strategy (treat transport identifiers as replaceable, prefer the school path per lifecycle, durable per-side-effect idempotency keys, journal-before-network-effect ordering, atomic writes) at the right level of abstraction for a non-specialist reviewer, and this is congruent with the actual solution/ files (store.py's atomic fsync+replace, stream_api.py's key-before-call sequencing, network.py's identity-based reacquisition) as confirmed by direct code inspection.",
+      "outcome": "pass"
+    },
+    "verification_explanation_quality": {
+      "explanation": "The verification_explanation accurately describes the actual mechanism: building the profile into a USB image, booting one QEMU guest, releasing 13 fixed fault-injection assignments in order, requiring exact operation counts and a terminal response/poweroff, then comparing the powered-off USB state's reports/results.txt/manifest to expected values, plus the fixed-environment retry policy. This matches harness.py/coordinator.py/evaluation.py behavior exactly, and since verification uses exact-match checks (not tolerance-based), no calibration justification is needed.",
+      "outcome": "pass"
+    },
+    "category_and_tags": {
+      "explanation": "category = \"systems\" accurately reflects the domain (Linux boot/systemd/networking/BLE). tags = [\"arch-linux\", \"qemu\", \"initramfs\", \"systemd\", \"iwd\", \"wpa2-enterprise\", \"bluetooth-le\", \"http-idempotency\", \"durable-recovery\"] are specific, technically accurate, and give strong discoverability signal rather than generic labels.",
+      "outcome": "pass"
+    },
+    "task_name": {
+      "explanation": "The task directory is named \"portable-relay-recovery\" \u2014 three lowercase, hyphen-separated words that clearly convey the subject (a portable device's relay recovery/resilience) without needing to open any files.",
+      "outcome": "pass"
+    },
+    "resource_configuration": {
+      "explanation": "Verifier and agent timeouts (18000s / 5h) are deliberately set to accommodate the documented session failure bounds (up to 7200s for the 13-lifecycle session plus build/boot overhead) rather than left at the 120s default, and the verifier includes a 3-attempt retry budget for infra faults within that window. Environment resources (cpus=4, memory=4096MB, storage=20480MB) are non-default and sized for building/booting a full Arch Linux QEMU image with kernel and packages \u2014 reasonable for the task's actual computational needs, and difficulty stems from the recovery-design reasoning, not from computational intensity.",
+      "outcome": "pass"
+    },
+    "task_readme": {
+      "explanation": "No README.md is present in the task directory.",
+      "outcome": "not_applicable"
+    },
+    "expert_time_estimate": {
+      "explanation": "5.0 hours is set (not the default 0) and is plausible given the task's scope (multiple seeded infra bugs plus a genuine idempotent recovery state machine across 13 scenarios) for an expert who already knows the target design, consistent with the difficulty_explanation and the generous 18000s (5h) agent/verifier timeouts that accommodate real QEMU build/boot cycles.",
+      "outcome": "pass"
+    },
+    "task_toml_schema": {
+      "explanation": "All fields present in task.toml ([metadata], [verifier], [verifier.environment], [agent], [environment], plus root-level schema_version/artifacts) are within the recognized Harbor schema; no invented fields were found.",
+      "outcome": "pass"
+    },
+    "no_extraneous_files": {
+      "explanation": "shared/materialize.sh and shared/payload/* are a legitimate single-source-of-truth build tool: the script generates and byte-verifies (via cmp/diff/tree_hash.py) the duplicated environment/shared-runtime and tests/shared-runtime copies from one payload, preventing silent drift between the agent-facing and verifier-facing assets. This is deliberate maintainer infrastructure, not cruft; no editor/OS scratch files or unreferenced assets were found elsewhere in the tree.",
+      "outcome": "pass"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+
+state=/var/lib/portable-arch/radio.json
+[[ -e "$state" ]] && exit 0
+
+name=$(iw dev | awk '$1 == "Interface" { print $2; exit }')
+if [[ -n "$name" && -r "/sys/class/net/$name/ifindex" ]]; then
+    ifindex=$(<"/sys/class/net/$name/ifindex")
+    value=$(printf '{"ifindex":%s,"name":"%s"}\n' "$ifindex" "$name")
+else
+    value='{"ifindex":null,"name":null}'
+fi
+
+temporary=$(mktemp /var/lib/portable-arch/.radio.XXXXXX)
+trap 'rm -f -- "$temporary"' EXIT
+printf '%s\n' "$value" > "$temporary"
+chmod 0600 "$temporary"
+mv -f -- "$temporary" "$state"

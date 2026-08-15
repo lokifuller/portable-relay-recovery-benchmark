@@ -1,0 +1,16 @@
+{
+  "job": "portable-relay-final-sonnet5-20260803-161816",
+  "task": "portable-relay-recovery",
+  "pass_rate": {
+    "passed": 0,
+    "total": 5,
+    "pct": 0,
+    "band": "best"
+  },
+  "oracle": "1",
+  "nop": "0",
+  "rubric": {
+    "failed": 0,
+    "total": 30
+  }
+}

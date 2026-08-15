@@ -1,0 +1,20 @@
+[server]
+host = "192.168.50.1"
+port = 8080
+
+[network]
+primary_ssid = "PortableArchLab"
+recovery_ssid = "StudentFieldHotspot"
+
+[bluetooth]
+reading_characteristic_uuid = "7d8f3b20-6f0a-4f45-a8d7-42c01f6f1b75"
+ack_characteristic_uuid = "4a12b968-4f4b-4e42-9f2d-6db03f4451f4"
+
+[paths]
+state_file = "/var/lib/portable-arch/stream-state.json"
+report_file = "/var/lib/portable-arch/results.txt"
+
+[timeouts]
+workflow_seconds = 780
+http_seconds = 5
+bluetooth_seconds = 180
