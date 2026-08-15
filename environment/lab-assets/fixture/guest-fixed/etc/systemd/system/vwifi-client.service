@@ -1,0 +1,22 @@
+[Unit]
+Description=Attach the fixed guest Wi-Fi adapter
+Requires=control-network.service
+After=control-network.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecCondition=/usr/local/libexec/portable-qualification-config check
+ExecStartPre=/usr/local/bin/start-vwifi-client initialize
+ExecStart=/usr/local/bin/start-vwifi-client
+ExecStopPost=/usr/local/bin/start-vwifi-client cleanup
+Restart=on-failure
+RestartSec=1
+TimeoutStartSec=0
+TimeoutStopSec=45
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

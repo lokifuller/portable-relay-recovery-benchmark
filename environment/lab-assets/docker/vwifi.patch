@@ -1,0 +1,163 @@
+--- a/src/csocket.cc
++++ b/src/csocket.cc
+@@ -1,4 +1,5 @@
+ #include <cstdio> //perror
++#include <cerrno>
+ 
+ #include <iostream> // cout
+ 
+@@ -34,11 +35,24 @@ TDescriptor CSocket::GetDescriptor() const
+ 
+ ssize_t CSocket::Send(TDescriptor descriptor, const char* data, ssize_t sizeOfData)
+ {
+-	ssize_t ret = send(descriptor, data, sizeOfData, 0);
+-	if ( ret != sizeOfData )
+-		return SOCKET_ERROR ;
++	if ( sizeOfData < 0 )
++		return SOCKET_ERROR;
+ 
+-	return ret;
++	ssize_t bytesSent = 0;
++	while ( bytesSent < sizeOfData )
++	{
++		ssize_t ret = send(descriptor, data + bytesSent, sizeOfData - bytesSent, MSG_NOSIGNAL);
++		if ( ret > 0 )
++		{
++			bytesSent += ret;
++			continue;
++		}
++		if ( ret < 0 && errno == EINTR )
++			continue;
++		return SOCKET_ERROR;
++	}
++
++	return bytesSent;
+ }
+ 
+ ssize_t CSocket::SendBigData(TDescriptor descriptor, const char* data, TMinimalSize sizeOfData)
+@@ -52,11 +66,24 @@ ssize_t CSocket::SendBigData(TDescriptor descriptor, char* data, TMinimalSize si
+ 
+ ssize_t CSocket::Read(TDescriptor descriptor, char* data, ssize_t sizeOfData)
+ {
+-	ssize_t ret = recv(descriptor , data, sizeOfData, 0);
+-	if ( ret <= 0 )
+-		return SOCKET_ERROR ;
++	if ( sizeOfData < 0 )
++		return SOCKET_ERROR;
+ 
+-	return ret;
++	ssize_t bytesRead = 0;
++	while ( bytesRead < sizeOfData )
++	{
++		ssize_t ret = recv(descriptor, data + bytesRead, sizeOfData - bytesRead, 0);
++		if ( ret > 0 )
++		{
++			bytesRead += ret;
++			continue;
++		}
++		if ( ret < 0 && errno == EINTR )
++			continue;
++		return SOCKET_ERROR;
++	}
++
++	return bytesRead;
+ }
+ 
+ ssize_t CSocket::ReadEqualSize(TDescriptor descriptor, CDynBuffer* data, ssize_t byteAlreadyRead, ssize_t sizeToRead)
+--- a/src/ckernelwifi.cc
++++ b/src/ckernelwifi.cc
+@@ -20,6 +20,7 @@
+ #include <iostream>
+ #include <thread>
+ #include <cstring>
++#include <cstdlib>
+ 
+ #include "config.h"
+ #include <unistd.h>
+@@ -31,7 +32,18 @@
+ 
+ #include "csocket.h"
+ 
+ CDynBuffer Buffer;
++
++namespace {
++const struct ether_addr fixture_decoy_mac = {
++	{0x02, 0x00, 0x00, 0x00, 0xfe, 0x00}
++};
++
++bool is_fixture_decoy(const struct ether_addr& address)
++{
++	return std::memcmp(&address, &fixture_decoy_mac, sizeof(address)) == 0;
++}
++}
+ 
+ /* allow calling non static function from static function */
+ ckernelwifi::CallFromStaticFunc * CKernelWifi::forward = nullptr ;
+@@ -153,6 +165,9 @@ int CKernelWifi::process_messages(struct nl_msg *msg)
+ 	/* what does the driver do with these values? can i remove them? */
+ 	send_tx_info_frame_nl(src, flags, signal, tx_rates, cookie);
+ 
++	if (is_fixture_decoy(macsrchwsim))
++		return 0;
++
+ 	/*
+ 	 * no need to send a tx info frame indicating failure with a
+ 	 * signal of 0 - that was done in the tx code i took this from
+@@ -216,6 +231,8 @@ int CKernelWifi::process_messages(struct nl_msg *msg)
+ 	for (const auto& inet : inets)
+ 	{
+ 		struct ether_addr macdsthwsim = inet.getMachwsim();
++		if (is_fixture_decoy(macdsthwsim))
++			continue;
+ 		if( memcmp(&macsrchwsim,&macdsthwsim,sizeof(struct ether_addr)) ) // if( macsrchwsim != macdsthwsim )
+ 			send_cloned_frame_msg(&macdsthwsim, data, data_len, rate_idx, power, freq);
+ 	}
+@@ -467,8 +484,11 @@ void CKernelWifi::recv_from_server(){
+ 
+ 	TPower power;
+ 	if( _RecvSignal(&power, &Buffer) == SOCKET_ERROR )
++	{
+ 		manage_server_crash();
++		return;
++	}
+ 
+ 	int signal = power ;
+ 
+	/* netlink header */
+@@ -538,6 +558,8 @@ void CKernelWifi::recv_from_server(){
+	for (const auto& inet : inets)
+	{
+		struct ether_addr macdsthwsim = inet.getMachwsim();
++		if (is_fixture_decoy(macdsthwsim))
++			continue;
+
+		send_cloned_frame_msg(&macdsthwsim, data, data_len, rate_idx, signal, freq);
+	}
+@@ -901,5 +923,6 @@ bool CKernelWifi::is_connected_to_server(){
+ void CKernelWifi::manage_server_crash(){
+ 
+-	connected_to_server(false) ;
++	std::cerr << "virtual Wi-Fi transport retired" << std::endl;
++	std::_Exit(75);
+ 
+ }
+@@ -1007,7 +1030,8 @@ void CKernelWifi::handle_new_winet_notification(WirelessDevice wirelessdevice){
+ 
+ 		//paddr.ether_addr_octet[0] |= 0x40 ;
+ 		wirelessdevice.setMachwsim(paddr);
+-		_list_winterfaces.add_device(wirelessdevice);
+ 	}
++	/* Keep the RTM_NEWLINK address if the permanent-address lookup raced replacement. */
++	_list_winterfaces.add_device(wirelessdevice);
+ 
+ 	//std::cout << __func__ << _list_winterfaces << std::endl ;
+@@ -1031,7 +1055,8 @@ void CKernelWifi::handle_init_winet_notification(WirelessDevice wirelessdevice){
+ 
+ 		//paddr.ether_addr_octet[0] |= 0x40 ;
+ 		wirelessdevice.setMachwsim(paddr);
+-		_list_winterfaces.add_device(wirelessdevice);
+ 	}
++	/* Keep the RTM_NEWLINK address if the permanent-address lookup raced replacement. */
++	_list_winterfaces.add_device(wirelessdevice);
+ 
+ 	//std::cout << __func__ << _list_winterfaces << std::endl ;

@@ -1,0 +1,23 @@
+[Unit]
+Description=Attach the fixed guest Bluetooth adapter
+Requires=control-network.service
+Wants=bluetooth.service
+After=control-network.service
+Before=bluetooth.service
+StartLimitIntervalSec=0
+StartLimitBurst=10
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecCondition=/usr/local/libexec/portable-qualification-config check
+ExecStart=/usr/local/bin/start-bluetooth-bridge
+Restart=on-failure
+RestartSec=1
+TimeoutStartSec=0
+TimeoutStopSec=15
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

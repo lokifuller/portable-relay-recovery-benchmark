@@ -1,0 +1,15 @@
+[Unit]
+Description=Configure the fixed guest control connection
+Before=vwifi-client.service bluetooth-bridge.service
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/local/libexec/portable-qualification-config check
+ExecStartPre=/usr/bin/bash -c 'for _ in {1..300}; do /usr/bin/ip link show eth0 >/dev/null 2>&1 && exit 0; /usr/bin/sleep 0.1; done; echo "eth0 did not appear" >&2; exit 1'
+ExecStart=/usr/bin/ip link set eth0 up
+ExecStart=/usr/bin/ip address replace 10.0.2.15/24 dev eth0
+ExecStart=/usr/bin/bash -c 'fixture_ip=$$(/usr/local/libexec/portable-qualification-config fixture-ip); [[ "$$fixture_ip" == 10.0.2.2 ]] && exit 0; exec /usr/bin/ip route replace "$$fixture_ip/32" via 10.0.2.2 dev eth0'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

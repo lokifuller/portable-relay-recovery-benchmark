@@ -1,0 +1,214 @@
+#!/usr/bin/python3
+"""Wait until the fixed station can observe the requested configured networks."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+import socket
+import sys
+from typing import Any
+
+from dbus_fast import BusType, Message, MessageType, Variant
+from dbus_fast.aio import MessageBus
+
+
+IWD = "net.connman.iwd"
+OBJECT_MANAGER = "org.freedesktop.DBus.ObjectManager"
+DEVICE = "net.connman.iwd.Device"
+STATION = "net.connman.iwd.Station"
+NETWORK = "net.connman.iwd.Network"
+CONFIGURED_NETWORKS = {"PortableArchLab", "StudentFieldHotspot"}
+
+
+def plain(value: Any) -> Any:
+    if isinstance(value, Variant):
+        return plain(value.value)
+    if isinstance(value, dict):
+        return {key: plain(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [plain(item) for item in value]
+    return value
+
+
+async def call(
+    bus: MessageBus,
+    path: str,
+    interface: str,
+    member: str,
+) -> list[Any]:
+    reply = await asyncio.wait_for(
+        bus.call(
+            Message(
+                destination=IWD,
+                path=path,
+                interface=interface,
+                member=member,
+            )
+        ),
+        8.0,
+    )
+    if reply is None:
+        raise RuntimeError(f"{member} returned no reply")
+    if reply.message_type == MessageType.ERROR:
+        detail = str(reply.body[0]) if reply.body else ""
+        raise RuntimeError(f"{reply.error_name}: {detail}")
+    return list(reply.body)
+
+
+async def managed_objects(bus: MessageBus) -> dict[str, dict[str, Any]]:
+    body = await call(bus, "/", OBJECT_MANAGER, "GetManagedObjects")
+    return plain(body[0])
+
+
+def station_path(
+    objects: dict[str, dict[str, Any]],
+    interface: str,
+) -> str | None:
+    for path, interfaces in objects.items():
+        device = interfaces.get(DEVICE)
+        if STATION in interfaces and device is not None:
+            if device.get("Name") == interface:
+                return path
+    return None
+
+
+def visible_networks(
+    objects: dict[str, dict[str, Any]],
+    device_path: str,
+) -> set[str]:
+    names: set[str] = set()
+    for interfaces in objects.values():
+        network = interfaces.get(NETWORK)
+        if network is None or network.get("Device") != device_path:
+            continue
+        name = network.get("Name")
+        if isinstance(name, str):
+            names.add(name)
+    return names
+
+
+async def wait_ready(
+    expected_ifindex: int,
+    interface: str,
+    required_networks: set[str],
+    disconnect_after_ready: bool,
+) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 60.0
+    next_scan = 0.0
+    scan_requested = False
+    scan_observed = False
+    scan_requested_at = 0.0
+    completed_scan = False
+    last_detail = "iwd station unavailable"
+    bus = await asyncio.wait_for(
+        MessageBus(bus_type=BusType.SYSTEM).connect(),
+        10.0,
+    )
+    try:
+        while loop.time() < deadline:
+            try:
+                if socket.if_nametoindex(interface) != expected_ifindex:
+                    raise RuntimeError("the active interface identity changed")
+                objects = await managed_objects(bus)
+                path = station_path(objects, interface)
+                if path is None:
+                    last_detail = "iwd station unavailable"
+                else:
+                    visible = visible_networks(objects, path)
+                    station = objects[path][STATION]
+                    scanning = station.get("Scanning") is True
+                    if scan_requested:
+                        if scanning:
+                            scan_observed = True
+                        elif scan_observed or loop.time() - scan_requested_at >= 0.5:
+                            completed_scan = True
+                    configured = visible & CONFIGURED_NETWORKS
+                    ready = (
+                        bool(configured)
+                        if not required_networks
+                        else configured == required_networks
+                    )
+                    if completed_scan and ready:
+                        if disconnect_after_ready:
+                            with suppress(Exception):
+                                await call(bus, path, STATION, "Disconnect")
+                        print(
+                            f"iwd networks ready on {expected_ifindex} {interface}",
+                            flush=True,
+                        )
+                        return
+                    last_detail = (
+                        "missing configured networks: "
+                        + ",".join(
+                            sorted(
+                                (required_networks or CONFIGURED_NETWORKS)
+                                - visible
+                            )
+                        )
+                    )
+                    if not scanning and loop.time() >= next_scan:
+                        next_scan = loop.time() + 2.0
+                        try:
+                            await call(bus, path, STATION, "Scan")
+                        except Exception:
+                            pass
+                        else:
+                            scan_requested = True
+                            scan_observed = False
+                            completed_scan = False
+                            scan_requested_at = loop.time()
+            except (OSError, RuntimeError, asyncio.TimeoutError) as failure:
+                last_detail = str(failure)
+            await asyncio.sleep(0.25)
+    finally:
+        with suppress(Exception):
+            bus.disconnect()
+    raise TimeoutError(last_detail)
+
+
+def main() -> int:
+    if len(sys.argv) < 3:
+        print(
+            "usage: portable-iwd-network-ready IFINDEX INTERFACE [--disconnect] [SSID ...]",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        expected_ifindex = int(sys.argv[1])
+        if expected_ifindex <= 0 or not sys.argv[2]:
+            raise ValueError
+    except ValueError:
+        print("invalid interface identity", file=sys.stderr)
+        return 2
+    try:
+        arguments = list(sys.argv[3:])
+        disconnect_after_ready = False
+        if arguments[:1] == ["--disconnect"]:
+            disconnect_after_ready = True
+            arguments.pop(0)
+        required_networks = set(arguments)
+        if len(required_networks) != len(arguments) or not (
+            required_networks <= CONFIGURED_NETWORKS
+        ):
+            raise ValueError("invalid configured network selection")
+        asyncio.run(
+            wait_ready(
+                expected_ifindex,
+                sys.argv[2],
+                required_networks,
+                disconnect_after_ready,
+            )
+        )
+    except Exception as failure:
+        print(
+            f"configured Wi-Fi networks did not become visible: {failure}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

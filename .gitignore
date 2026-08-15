@@ -11,11 +11,6 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 
-# Generated task materializations
-environment/shared-runtime/
-environment/lab-assets/
-tests/shared-runtime/
-
 # Runtime/build artifacts
 build/
 output/
@@ -32,4 +27,3 @@ submission/job/
 **/agent/sessions/
 **/agent/trajectory.json
 **/agent/claude-code.txt
-

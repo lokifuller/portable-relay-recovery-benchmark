@@ -1,0 +1,18 @@
+[Unit]
+Description=Release the profile after the fixed initial device state is ready
+Wants=control-network.service
+After=control-network.service
+Before=portable-connectivity-supervisor.service
+
+[Service]
+Type=oneshot
+RuntimeDirectory=portable-fixture
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/libexec/portable-fixture-ready
+RemainAfterExit=yes
+TimeoutStartSec=0
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

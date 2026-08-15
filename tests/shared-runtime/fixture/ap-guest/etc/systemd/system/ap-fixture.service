@@ -1,0 +1,16 @@
+[Unit]
+Description=Trusted WPA2-Enterprise access point fixture
+StartLimitIntervalSec=60
+StartLimitBurst=3
+StartLimitAction=poweroff-force
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/start-access-point
+Restart=on-failure
+RestartSec=1
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

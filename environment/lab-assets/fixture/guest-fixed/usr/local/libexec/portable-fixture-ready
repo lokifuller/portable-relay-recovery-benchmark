@@ -1,0 +1,34 @@
+#!/usr/bin/bash
+# Mount the USB-owned persistent state partition, then hold the candidate
+# service until the external fixture has established the declared initial
+# device state.
+set -euo pipefail
+
+state=/var/lib/portable-arch
+device=/dev/disk/by-label/ARCH_STATE
+ready=/run/portable-fixture/initial-state-ready
+
+mkdir -p "$state"
+for _ in {1..600}; do
+    [[ -e "$device" ]] && break
+    sleep 0.1
+done
+if [[ ! -e "$device" ]]; then
+    printf '%s\n' "fixed USB state partition did not appear" >&2
+    exit 1
+fi
+if ! /usr/bin/mountpoint -q "$state"; then
+    /usr/bin/mount -t ext4 -o rw,nosuid,nodev "$device" "$state"
+fi
+if [[ "$(/usr/bin/findmnt -n -o LABEL --target "$state")" != "ARCH_STATE" ]]; then
+    printf '%s\n' "fixed USB state partition was not mounted" >&2
+    exit 1
+fi
+chown root:root "$state"
+chmod 0700 "$state"
+printf '%s\n' "fixed USB state partition ready"
+
+while [[ ! -f "$ready" ]]; do
+    sleep 0.1
+done
+printf '%s\n' "fixed initial device state ready"
