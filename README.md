@@ -186,6 +186,22 @@ Pass rate across five rollouts of `claude-code` with `claude-sonnet-5` in defaul
 
 No trial passed, so there is no alternative accepted design to record. The job recorded no errored or cancelled trials, and no agent reached its 18,000-second budget. Trials hN8ijkC and YfsphZA stalled at the attachment stage and consumed three verifier attempts each, which caused their verifier time to be much longer than the others. The stall gets classified as a fixed-environment failure, which is the one classification that gets retried from fresh state.
 
+### Claude Opus 5 rollouts
+
+Pass rate across five valid rollouts of `claude-code` with `claude-opus-5` in default mode was **1/5 (20%)**.
+
+| Trial | Reward | Tests failed | Env setup (s) | Agent setup (s) | Rollout (s) |
+|---|:-:|---|---:|---:|---:|
+| `portable-relay-recovery__KAacH7e` | 0 | lifecycle 6 of 13 | 10 | 55 | 6,040 |
+| `portable-relay-recovery__xinsTMN` | 0 | lifecycle 11 of 13 | 12 | 54 | 8,785 |
+| `portable-relay-recovery__yFn5vQC` | 1 | none | 14 | 72 | 4,475 |
+| `portable-relay-recovery__5bpsea6` | 0 | lifecycle 3 of 13 | 14 | 56 | 5,182 |
+| `portable-relay-recovery__ZsWABBH` | 0 | lifecycle 9 of 13 | 12 | 53 | 3,400 |
+
+The first batch yielded three valid runs. Two more attempts (`HDRYGCP` and `xwSEWd4`) hit API rate limits and were excluded. A second batch supplied the remaining two runs. All five scored Opus runs used the same task revision, which was later than the one used for Sonnet. These rates describe the two samples only.
+
+The passing repair (`yFn5vQC`) used the hotspot only for the assignment that needed it. It checked the school network again before claiming the next one. The verifier confirmed all 13 lifecycles, the final reports and a clean shutdown.
+
 ### Reference qualification
 
 | Control | Outcome |
@@ -205,6 +221,15 @@ Both controls were run on the current task tree. The oracle passed on its first 
 | A deterministic reproduction is read as environment flakiness. Agents give up on major portions of task. | Fixed attachment stage (`hN8ijkC`, `YfsphZA`) and lifecycle 1 (`9gju4G2`) | `hN8ijkC`: "re-running with our service completely disabled and got the identical hang ... confirming it's test-bench infrastructure flakiness in this environment, not our profile". `YfsphZA`: "bench-side infrastructure flakiness, not a profile defect, confirmed by rebuilding and reproducing it identically". `9gju4G2`: "this looks like a bench-side issue rather than a profile defect" | This is an agent failure because the agents are able to replicate the exact same issue across multiple independent runs, and from that, they determine the issue isn't profile-related. The agents fail to comprehensively analyze the profile and instead choose to submit the profile unchanged with between a third and a half of their time still remaining. hN8ijkC has a good start by isolating parts of the profile, but once it discovers the service isn't the cause of the failure, it gives up on investigating the rest of the profile and determines it's a test-bench failure. It's also important to consider that the test bench is just one piece of the task; these agents decided to give up on the core part of the task just because they misread what the bench was telling them. |
 | The recovery logic is never exercised or reviewed before submitting | All five trials | Not one trajectory mentions a combined lifecycle, though lifecycles 6 through 13 are the eight combined ones. Only `YfsphZA` refers to Bluetooth replacement at all, and only `kmgAyuf` wrote tests, four files covering HTTP retry and path selection whose assertions encode its own misreading. `kmgAyuf`: "All work is complete and verified", with the bench run listed under a "Verification performed" heading. `3rDdTsH` correctly identifies the bench as "The golden path fully validated" but never returns to the untested surface | This is an agent failure because DEVELOPMENT.md, one of the authoritative documents given to the agents, clearly states that the bench "doesn't simulate any recovery conditions or combined lifecycles from docs/test_conditions.md". In the transcripts, it appears that none of the agents are attempting to actually check their design against the thirteen lifecycle descriptions. Only `kmgAyuf` had tested any interruption class when it stopped, and only against mocks whose assertions encode its own misreading; every agent stopped early, using between 16 and 67 percent of the 18,000 second budget. |
 | Wi-Fi reacquisition never converges after a late device | Lifecycle 1, Wi-Fi appears late (`9gju4G2`) | `9gju4G2` is the only trial that drove Wi-Fi by parsing iwctl console output rather than the iwd D-Bus API | Tracing the verifier run shows that the station was presented, but no API request was made for the remainder of the time allowance. The supervisor was active with no crash, restart, or console output. The other four trials used D-Bus, and both trials that reached a lifecycle cleared lifecycle 1. The exact point at which the loop stopped making progress was not determined, as the profile emits no log output. |
+
+### Claude Opus 5 failure modes
+
+| Failure mode | Failed verifier(s) | Trajectory evidence | Explanation |
+|---|---|---|---|
+| Stale hotspot connection | Lifecycle 3, Wi-Fi transport replacement (`5bpsea6`) | The agent cleared the fallback flag but kept the active hotspot connection. | The next request still went over the hotspot even though the school API was reachable again. |
+| Unusable primary connection | Lifecycle 6, late Wi-Fi and an unusable primary path (`KAacH7e`) | The repair kept favoring the school network after the station connected but could not reach the API. | The relay needed to fall back to the hotspot to finish the stream. It stalled instead. |
+| Scan count used as a retry limit | Lifecycle 9, Bluetooth replacement after an ambiguous upload (`ZsWABBH`) | The network selection loop could switch to the hotspot on the fifth pass. Scans that found no configured network still counted. | The counter could run out before five actual connection attempts. The relay used the hotspot while the school API was usable. |
+| Fixed timeout used to select a network | Lifecycle 11, shared radio replacement after an ambiguous upload (`xinsTMN`) | The repair set `SCHOOL_PATIENCE` to 180 seconds. The logs show a switch to the hotspot about 183 seconds after recovery began. | Elapsed time alone did not establish that the school API was unusable. The verifier rejected the next request over the hotspot. |
 
 ## Repository layout
 
